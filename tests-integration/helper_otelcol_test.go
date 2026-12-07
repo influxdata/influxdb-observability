@@ -19,16 +19,15 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/confmap"
-	"go.opentelemetry.io/collector/confmap/converter/expandconverter"
 	"go.opentelemetry.io/collector/confmap/provider/envprovider"
 	"go.opentelemetry.io/collector/confmap/provider/fileprovider"
 	"go.opentelemetry.io/collector/consumer"
 	"go.opentelemetry.io/collector/exporter"
-	"go.opentelemetry.io/collector/extension"
 	"go.opentelemetry.io/collector/otelcol"
 	"go.opentelemetry.io/collector/pdata/pmetric"
 	"go.opentelemetry.io/collector/processor"
 	"go.opentelemetry.io/collector/receiver"
+	"go.opentelemetry.io/collector/service/telemetry/otelconftelemetry"
 	"go.uber.org/zap"
 )
 
@@ -77,23 +76,22 @@ service:
 		configString = strings.ReplaceAll(configString, "LOG_RECORD_DIMENSIONS", "\n    - service.name")
 		configString = strings.ReplaceAll(configString, "METRICS_SCHEMA", "telegraf-prometheus-v1")
 		configString = strings.ReplaceAll(configString, "ADDRESS_HEALTH_CHECK", otelcolHealthCheckAddress)
-		t.Setenv("test-env", configString)
+		t.Setenv("OTELCOL_TEST_CONFIG", configString)
 		return otelcol.ConfigProviderSettings{
 			ResolverSettings: confmap.ResolverSettings{
-				URIs:               []string{"env:test-env"},
-				ProviderFactories:  []confmap.ProviderFactory{envprovider.NewFactory()},
-				ConverterFactories: []confmap.ConverterFactory{expandconverter.NewFactory()},
+				URIs:              []string{"env:OTELCOL_TEST_CONFIG"},
+				ProviderFactories: []confmap.ProviderFactory{envprovider.NewFactory()},
 			},
 		}
 	}()
 
-	receiverFactories, err := receiver.MakeFactoryMap(mockReceiverFactory)
+	receiverFactories, err := otelcol.MakeFactoryMap(mockReceiverFactory.factory())
 	require.NoError(t, err)
-	processorFactories, err := processor.MakeFactoryMap()
+	processorFactories, err := otelcol.MakeFactoryMap[processor.Factory]()
 	require.NoError(t, err)
-	exporterFactories, err := exporter.MakeFactoryMap(influxdbexporter.NewFactory())
+	exporterFactories, err := otelcol.MakeFactoryMap(influxdbexporter.NewFactory())
 	require.NoError(t, err)
-	extensionFactories, err := extension.MakeFactoryMap(healthcheckextension.NewFactory())
+	extensionFactories, err := otelcol.MakeFactoryMap(healthcheckextension.NewFactory())
 	require.NoError(t, err)
 	appSettings := otelcol.CollectorSettings{
 		Factories: func() (otelcol.Factories, error) {
@@ -102,6 +100,7 @@ service:
 				Processors: processorFactories,
 				Exporters:  exporterFactories,
 				Extensions: extensionFactories,
+				Telemetry:  otelconftelemetry.NewFactory(),
 			}, nil
 		},
 		BuildInfo: component.BuildInfo{
@@ -157,13 +156,9 @@ service:
 	return mockDestination, mockReceiverFactory, func(t *testing.T) { collector.Shutdown(); <-done; assert.NoError(t, runErr) }, nil
 }
 
-var (
-	_ receiver.Factory = (*mockReceiverFactory)(nil)
-	_ http.Handler     = (*mockReceiverFactory)(nil)
-)
+var _ http.Handler = (*mockReceiverFactory)(nil)
 
 type mockReceiverFactory struct {
-	receiver.Factory
 	nextMetricsConsumer consumer.Metrics
 	nextTracesConsumer  consumer.Traces
 	nextLogsConsumer    consumer.Logs
@@ -176,27 +171,17 @@ func newMockReceiverFactory() *mockReceiverFactory {
 	}
 }
 
-func (m *mockReceiverFactory) Type() component.Type {
-	return component.MustNewType("mock")
+func (m *mockReceiverFactory) factory() receiver.Factory {
+	return receiver.NewFactory(
+		component.MustNewType("mock"),
+		func() component.Config { return &struct{}{} },
+		receiver.WithMetrics(m.createMetrics, component.StabilityLevelDevelopment),
+		receiver.WithTraces(m.createTraces, component.StabilityLevelDevelopment),
+		receiver.WithLogs(m.createLogs, component.StabilityLevelDevelopment),
+	)
 }
 
-func (m *mockReceiverFactory) TracesReceiverStability() component.StabilityLevel {
-	return component.StabilityLevelDevelopment
-}
-
-func (m *mockReceiverFactory) MetricsReceiverStability() component.StabilityLevel {
-	return component.StabilityLevelDevelopment
-}
-
-func (m *mockReceiverFactory) LogsReceiverStability() component.StabilityLevel {
-	return component.StabilityLevelDevelopment
-}
-
-func (m *mockReceiverFactory) CreateDefaultConfig() component.Config {
-	return &struct{}{}
-}
-
-func (m *mockReceiverFactory) CreateMetricsReceiver(ctx context.Context, params receiver.CreateSettings, cfg component.Config, nextConsumer consumer.Metrics) (receiver.Metrics, error) {
+func (m *mockReceiverFactory) createMetrics(_ context.Context, _ receiver.Settings, _ component.Config, nextConsumer consumer.Metrics) (receiver.Metrics, error) {
 	if m.nextMetricsConsumer == nil {
 		m.nextMetricsConsumer = nextConsumer
 	} else if m.nextMetricsConsumer != nextConsumer {
@@ -205,7 +190,7 @@ func (m *mockReceiverFactory) CreateMetricsReceiver(ctx context.Context, params 
 	return new(mockReceiver), nil
 }
 
-func (m *mockReceiverFactory) CreateTracesReceiver(ctx context.Context, params receiver.CreateSettings, cfg component.Config, nextConsumer consumer.Traces) (receiver.Traces, error) {
+func (m *mockReceiverFactory) createTraces(_ context.Context, _ receiver.Settings, _ component.Config, nextConsumer consumer.Traces) (receiver.Traces, error) {
 	if m.nextTracesConsumer == nil {
 		m.nextTracesConsumer = nextConsumer
 	} else if m.nextTracesConsumer != nextConsumer {
@@ -214,7 +199,7 @@ func (m *mockReceiverFactory) CreateTracesReceiver(ctx context.Context, params r
 	return new(mockReceiver), nil
 }
 
-func (m *mockReceiverFactory) CreateLogsReceiver(ctx context.Context, params receiver.CreateSettings, cfg component.Config, nextConsumer consumer.Logs) (receiver.Logs, error) {
+func (m *mockReceiverFactory) createLogs(_ context.Context, _ receiver.Settings, _ component.Config, nextConsumer consumer.Logs) (receiver.Logs, error) {
 	if m.nextLogsConsumer == nil {
 		m.nextLogsConsumer = nextConsumer
 	} else if m.nextLogsConsumer != nextConsumer {
@@ -294,22 +279,21 @@ service:
 	otelcolConfigProviderSettings := func() otelcol.ConfigProviderSettings {
 		configString := strings.ReplaceAll(otelcolConfigTemplate, "ADDRESS_INFLUXDB", otelcolReceiverAddress)
 		configString = strings.ReplaceAll(configString, "ADDRESS_HEALTH_CHECK", otelcolHealthCheckAddress)
-		t.Setenv("test-env", configString)
+		t.Setenv("OTELCOL_TEST_CONFIG", configString)
 		return otelcol.ConfigProviderSettings{
 			ResolverSettings: confmap.ResolverSettings{
-				URIs:               []string{"env:test-env"},
-				ProviderFactories:  []confmap.ProviderFactory{envprovider.NewFactory()},
-				ConverterFactories: []confmap.ConverterFactory{expandconverter.NewFactory()},
+				URIs:              []string{"env:OTELCOL_TEST_CONFIG"},
+				ProviderFactories: []confmap.ProviderFactory{envprovider.NewFactory()},
 			},
 		}
 	}()
 
-	receiverFactories, err := receiver.MakeFactoryMap(influxdbreceiver.NewFactory())
+	receiverFactories, err := otelcol.MakeFactoryMap(influxdbreceiver.NewFactory())
 	require.NoError(t, err)
 	mockExporterFactory := new(mockExporterFactory)
-	exporterFactories, err := exporter.MakeFactoryMap(mockExporterFactory)
+	exporterFactories, err := otelcol.MakeFactoryMap(mockExporterFactory.factory())
 	require.NoError(t, err)
-	extensionFactories, err := extension.MakeFactoryMap(healthcheckextension.NewFactory())
+	extensionFactories, err := otelcol.MakeFactoryMap(healthcheckextension.NewFactory())
 	require.NoError(t, err)
 	appSettings := otelcol.CollectorSettings{
 		Factories: func() (otelcol.Factories, error) {
@@ -317,6 +301,7 @@ service:
 				Receivers:  receiverFactories,
 				Exporters:  exporterFactories,
 				Extensions: extensionFactories,
+				Telemetry:  otelconftelemetry.NewFactory(),
 			}, nil
 		},
 		BuildInfo: component.BuildInfo{
@@ -329,6 +314,7 @@ service:
 			zap.IncreaseLevel(zap.WarnLevel),
 		},
 		ConfigProviderSettings: otelcolConfigProviderSettings,
+		SkipSettingGRPCLogger:  true,
 	}
 	collector, err := otelcol.NewCollector(appSettings)
 	require.NoError(t, err)
@@ -381,46 +367,23 @@ func (w testingLogger) Sync() error {
 	return nil
 }
 
-var _ exporter.Factory = (*mockExporterFactory)(nil)
-
 type mockExporterFactory struct {
-	exporter.Factory
 	*mockMetricsExporter
 }
 
-func (m *mockExporterFactory) Type() component.Type {
-	return component.MustNewType("mock")
+func (m *mockExporterFactory) factory() exporter.Factory {
+	return exporter.NewFactory(
+		component.MustNewType("mock"),
+		func() component.Config { return &struct{}{} },
+		exporter.WithMetrics(m.createMetrics, component.StabilityLevelDevelopment),
+	)
 }
 
-func (m *mockExporterFactory) TracesExporterStability() component.StabilityLevel {
-	return component.StabilityLevelDevelopment
-}
-
-func (m *mockExporterFactory) MetricsExporterStability() component.StabilityLevel {
-	return component.StabilityLevelDevelopment
-}
-
-func (m *mockExporterFactory) LogsExporterStability() component.StabilityLevel {
-	return component.StabilityLevelDevelopment
-}
-
-func (m *mockExporterFactory) CreateDefaultConfig() component.Config {
-	return &struct{}{}
-}
-
-func (m *mockExporterFactory) CreateMetricsExporter(ctx context.Context, params exporter.CreateSettings, cfg component.Config) (exporter.Metrics, error) {
+func (m *mockExporterFactory) createMetrics(_ context.Context, _ exporter.Settings, _ component.Config) (exporter.Metrics, error) {
 	if m.mockMetricsExporter == nil {
 		m.mockMetricsExporter = &mockMetricsExporter{}
 	}
 	return m.mockMetricsExporter, nil
-}
-
-func (m *mockExporterFactory) CreateLogsExporter(ctx context.Context, params exporter.CreateSettings, cfg component.Config) (exporter.Logs, error) {
-	panic("not implemented")
-}
-
-func (m *mockExporterFactory) CreateTracesExporter(ctx context.Context, params exporter.CreateSettings, cfg component.Config) (exporter.Traces, error) {
-	panic("not implemented")
 }
 
 var _ exporter.Metrics = (*mockMetricsExporter)(nil)
