@@ -1,6 +1,6 @@
 module github.com/influxdata/influxdb-observability/influx2otel
 
-go 1.25.0
+go 1.26.0
 
 require (
 	github.com/influxdata/influxdb-observability/common v0.5.8

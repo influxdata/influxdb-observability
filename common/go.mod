@@ -1,8 +1,8 @@
 module github.com/influxdata/influxdb-observability/common
 
-go 1.21.0
+go 1.26.0
 
-toolchain go1.21.10
+toolchain go1.26.11
 
 require (
 	github.com/stretchr/testify v1.9.0

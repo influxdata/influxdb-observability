@@ -1,6 +1,6 @@
 module github.com/influxdata/influxdb-observability/jaeger-influxdb
 
-go 1.25.0
+go 1.26.0
 
 require (
 	github.com/apache/arrow-adbc/go/adbc v0.10.0
