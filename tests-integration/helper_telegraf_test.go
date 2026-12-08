@@ -27,8 +27,6 @@ import (
 	oteloutput "github.com/influxdata/telegraf/plugins/outputs/opentelemetry"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/zap/zapcore"
-	"go.uber.org/zap/zaptest"
 	"google.golang.org/grpc"
 )
 
@@ -80,7 +78,6 @@ func setupTelegrafOpenTelemetryInput(t *testing.T) (*grpc.ClientConn, *mockOutpu
 		ServiceAddress: otelInputAddress,
 		Timeout:        config.Duration(time.Second),
 		MetricsSchema:  "prometheus-v1",
-		Log:            zaptest.NewLogger(t, zaptest.Level(zapcore.InfoLevel)).Sugar(),
 	}
 	otelInputConfig := &models.InputConfig{
 		Name: "opentelemetry",
@@ -98,8 +95,8 @@ func setupTelegrafOpenTelemetryInput(t *testing.T) (*grpc.ClientConn, *mockOutpu
 		Name: "health",
 	}
 	telegrafConfig.Outputs = append(telegrafConfig.Outputs,
-		models.NewRunningOutput(mockOutputPlugin, mockOutputConfig, 0, 0),
-		models.NewRunningOutput(healthOutputPlugin, healthOutputConfig, 0, 0))
+		newRunningOutput(t, mockOutputPlugin, mockOutputConfig),
+		newRunningOutput(t, healthOutputPlugin, healthOutputConfig))
 
 	ag := agent.NewAgent(telegrafConfig)
 	ctx, stopAgent := context.WithCancel(context.Background())
@@ -141,6 +138,13 @@ func setupTelegrafOpenTelemetryInput(t *testing.T) (*grpc.ClientConn, *mockOutpu
 	require.NoError(t, err)
 
 	return clientConn, mockOutputPlugin, stopAgent
+}
+
+func newRunningOutput(t *testing.T, output telegraf.Output, outputConfig *models.OutputConfig) *models.RunningOutput {
+	t.Helper()
+	runningOutput, err := models.NewRunningOutput(output, outputConfig, 0, 0)
+	require.NoError(t, err)
+	return runningOutput
 }
 
 var _ telegraf.Output = (*mockOutputPlugin)(nil)
@@ -252,8 +256,8 @@ func setupTelegrafOpenTelemetryOutput(t *testing.T) (*mockInputPlugin, *mockOtel
 		Name: "health",
 	}
 	telegrafConfig.Outputs = append(telegrafConfig.Outputs,
-		models.NewRunningOutput(otelOutputPlugin, otelOutputConfig, 0, 0),
-		models.NewRunningOutput(healthOutputPlugin, healthOutputConfig, 0, 0))
+		newRunningOutput(t, otelOutputPlugin, otelOutputConfig),
+		newRunningOutput(t, healthOutputPlugin, healthOutputConfig))
 
 	ag := agent.NewAgent(telegrafConfig)
 	ctx, stopAgent := context.WithCancel(context.Background())
